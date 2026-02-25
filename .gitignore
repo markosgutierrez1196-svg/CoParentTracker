@@ -41,3 +41,16 @@ app-example
 # generated native folders
 /ios
 /android
+# Secret Keys (NEVER share these)
+.env
+.env.local
+
+# Expo & React Native clutter
+.expo/
+node_modules/
+dist/
+npm-debug.*
+
+# System files
+.DS_Store
+Thumbs.db
