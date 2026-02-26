@@ -12,10 +12,12 @@
       "backgroundColor": "#ffffff"
     },
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.family.sync"
     },
     "android": {
       "package": "com.family.sync",
+      "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/family-icon.png",
         "backgroundColor": "#ffffff"
@@ -25,11 +27,20 @@
       "favicon": "./assets/images/family-icon.png"
     },
     "plugins": [
-      "expo-dev-client"
+      "expo-dev-client",
+      "expo-router",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "kotlinVersion": "1.9.25"
+          }
+        }
+      ]
     ],
     "extra": {
       "eas": {
-        "projectId": "your-project-id-will-appear-here"
+        "projectId": "a70d134e-43ad-4209-89ca-7fc4f784fa36"
       }
     }
   }

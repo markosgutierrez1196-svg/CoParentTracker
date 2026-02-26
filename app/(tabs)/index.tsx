@@ -1,166 +1,303 @@
-import React, { useState, useEffect } from 'react';
-import { StyleSheet, View, Text, ActivityIndicator, Modal, TextInput, Button, Alert, TouchableOpacity, ScrollView, RefreshControl } from 'react-native';
+import React, { useState, useEffect, useRef } from 'react';
+import { StyleSheet, View, Text, SafeAreaView, ActivityIndicator, TouchableOpacity, Modal, TextInput, Alert, Animated, KeyboardAvoidingView, Platform } from 'react-native';
 import { Calendar } from 'react-native-calendars';
-import { supabase } from '../../supabase'; 
-import { Session } from '@supabase/supabase-js';
-import Login from './login';
+import { StatusBar } from 'expo-status-bar';
+import { createClient } from '@supabase/supabase-js';
 
-const COLORS = ['#FFB7B2', '#B2E2F2', '#B2F2BB', '#FDFD96']; 
-const LABELS = ["🏫 School", "🚗 Pickup", "🩺 Doctor", "🏠 Visitation", "🎉 Special"];
+const SUPABASE_URL = process.env.SUPABASE_URL || 'https://jyouzpkuxorvxjlhtllu.supabase.co';
+const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || 'sb_publishable_pHJ2BHzVkqHA0oe6Mz7N0A_VbGnjmF1';
+const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+const COLORS = {
+  background: '#121212',
+  card: '#1E1E1E',
+  primary: '#3B82F6',
+  textPrimary: '#FFFFFF',
+  textSecondary: '#A1A1AA',
+  accent: '#10B981',
+  danger: '#EF4444',
+};
 
 export default function App() {
-  const [session, setSession] = useState<Session | null>(null);
+  // Auth State
+  const [user, setUser] = useState<any>(null);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  
+  // App State
+  const [selected, setSelected] = useState('');
+  const [markedDates, setMarkedDates] = useState<Record<string, any>>({});
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [lastSync, setLastSync] = useState<string>('Just now');
-  
-  const [selectedDate, setSelectedDate] = useState('');
   const [modalVisible, setModalVisible] = useState(false);
-  const [linkModalVisible, setLinkModalVisible] = useState(false);
-  
   const [note, setNote] = useState('');
-  const [events, setEvents] = useState<any>({}); 
-  const [activeEventId, setActiveEventId] = useState<string | null>(null);
-  const [selectedColor, setSelectedColor] = useState(COLORS[0]);
-  const [partnerEmail, setPartnerEmail] = useState('');
+  const [saving, setSaving] = useState(false);
 
-  const getGreeting = () => {
-    const hour = new Date().getHours();
-    if (hour < 12) return "Good Morning! ☀️";
-    if (hour < 18) return "Good Afternoon! 🌈";
-    return "Good Evening! 🌙";
-  };
+  // Animation Values
+  const fadeAnim = useRef(new Animated.Value(0)).current; 
+  const slideAnim = useRef(new Animated.Value(10)).current; 
+  const buttonScale = useRef(new Animated.Value(1)).current; 
+
+  // --- 1. AUTHENTICATION LOGIC ---
 
   useEffect(() => {
+    // Check current session
     supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setLoading(false);
+      setUser(session?.user ?? null);
+      if (session?.user) loadData();
     });
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
+
+    // Listen for auth changes (login/logout)
+    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null);
+      if (session?.user) loadData();
     });
-    return () => subscription.unsubscribe();
+
+    return () => authListener.subscription.unsubscribe();
   }, []);
 
-  const fetchEvents = async () => {
-    if (!session?.user?.id) return;
-    const { data: profile } = await supabase.from('profiles').select('co_parent_id').eq('id', session.user.id).single();
-    const partnerId = profile?.co_parent_id;
+  async function handleLogin() {
+    if (!email || !password) return Alert.alert("Error", "Please fill in all fields");
+    setLoading(true);
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) Alert.alert("Login Failed", error.message);
+    setLoading(false);
+  }
 
-    let query = supabase.from('events').select('*');
-    if (partnerId) {
-      query = query.or(`user_id.eq.${session.user.id},user_id.eq.${partnerId}`);
-    } else {
-      query = query.eq('user_id', session.user.id);
+  async function handleSignOut() {
+    await supabase.auth.signOut();
+    setMarkedDates({}); // Clear local data on logout
+  }
+
+  // --- 2. DATA LOGIC ---
+
+  useEffect(() => {
+    if (user) {
+      fadeAnim.setValue(0);
+      slideAnim.setValue(10);
+      Animated.parallel([
+        Animated.timing(fadeAnim, { toValue: 1, duration: 400, useNativeDriver: true }),
+        Animated.timing(slideAnim, { toValue: 0, duration: 400, useNativeDriver: true })
+      ]).start();
     }
+  }, [selected, user]);
 
-    const { data } = await query;
-    if (data) {
-      const formatted: any = {};
-      data.forEach(item => {
-        formatted[item.event_date] = { marked: true, dotColor: item.color, note: item.note, id: item.id, owner: item.user_id };
+  async function loadData() {
+    setLoading(true);
+    try {
+      const { data, error } = await supabase.from('overnights').select('*');
+      if (error) throw error;
+
+      const dots: Record<string, any> = {};
+      data.forEach((item: any) => {
+        const dateKey = item.date || item.created_at;
+        if (dateKey) {
+          const formattedDate = dateKey.split('T')[0];
+          dots[formattedDate] = { 
+            marked: true, 
+            dotColor: COLORS.primary,
+            notes: item.notes 
+          };
+        }
       });
-      setEvents(formatted);
-      setLastSync(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+      setMarkedDates(dots);
+    } catch (e: any) {
+      console.error(e.message);
+    } finally {
+      setLoading(false);
     }
-    setRefreshing(false);
+  }
+
+  const animateButton = () => {
+    Animated.sequence([
+      Animated.timing(buttonScale, { toValue: 0.95, duration: 100, useNativeDriver: true }),
+      Animated.timing(buttonScale, { toValue: 1, duration: 100, useNativeDriver: true })
+    ]).start();
   };
 
-  useEffect(() => { if (session) fetchEvents(); }, [session]);
+  async function handleAddEvent() {
+    if (!selected) return;
+    animateButton();
+    setSaving(true);
+    try {
+      const { error } = await supabase
+        .from('overnights')
+        .insert([{ date: selected, notes: note, user_id: user.id }]);
 
-  const handleDayPress = (day: any) => {
-    const dateString = day.dateString;
-    setSelectedDate(dateString);
-    const existingEvent = events[dateString];
-    if (existingEvent) {
-      setNote(existingEvent.note);
-      setActiveEventId(existingEvent.id);
-      setSelectedColor(existingEvent.dotColor || COLORS[0]);
-    } else {
+      if (error) throw error;
       setNote('');
-      setActiveEventId(null);
-      setSelectedColor(COLORS[0]);
+      setModalVisible(false);
+      loadData();
+    } catch (e: any) {
+      Alert.alert("Sync Error", e.message);
+    } finally {
+      setSaving(false);
     }
-    setModalVisible(true);
+  }
+
+  const confirmDelete = (date: string) => {
+    Alert.alert("Delete Event", "Remove this overnight stay?", [
+      { text: "Cancel", style: "cancel" },
+      { text: "Delete", style: "destructive", onPress: async () => {
+          await supabase.from('overnights').delete().eq('date', date);
+          loadData();
+      }}
+    ]);
   };
 
-  async function saveEvent() {
-    if (!note) return Alert.alert("Wait!", "Please add a note.");
-    const eventData = { note, color: selectedColor, user_id: session?.user?.id, event_date: selectedDate };
-    const { error } = activeEventId 
-      ? await supabase.from('events').update({ note, color: selectedColor }).eq('id', activeEventId)
-      : await supabase.from('events').insert([eventData]);
-    if (error) Alert.alert("Oops", error.message);
-    else { setModalVisible(false); fetchEvents(); }
+  // --- 3. RENDER LOGIC ---
+
+  // LOGIN SCREEN
+  if (!user) {
+    return (
+      <SafeAreaView style={styles.safeArea}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.loginContainer}>
+          <Text style={styles.title}>CoParentSync</Text>
+          <Text style={styles.subtitle}>Sign in to sync schedule</Text>
+          
+          <TextInput 
+            style={styles.input} 
+            placeholder="Email" 
+            placeholderTextColor="#666"
+            value={email}
+            onChangeText={setEmail}
+            autoCapitalize="none"
+          />
+          <TextInput 
+            style={styles.input} 
+            placeholder="Password" 
+            placeholderTextColor="#666"
+            value={password}
+            onChangeText={setPassword}
+            secureTextEntry
+          />
+          
+          <TouchableOpacity style={styles.saveBtn} onPress={handleLogin} disabled={loading}>
+            {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Login</Text>}
+          </TouchableOpacity>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    );
   }
 
-  async function deleteEvent() {
-    await supabase.from('events').delete().eq('id', activeEventId);
-    setModalVisible(false);
-    fetchEvents();
-  }
-
-  if (loading) return <View style={styles.center}><ActivityIndicator size="large" color="#FFB7B2" /></View>;
-  if (!session) return <Login />;
-
+  // CALENDAR SCREEN
   return (
-    <ScrollView style={styles.container} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => {setRefreshing(true); fetchEvents();}} tintColor="#FFB7B2" />}>
-      <View style={styles.header}>
-        <Text style={styles.greetingText}>{getGreeting()}</Text>
-        <Text style={styles.headerText}>CoParent Tracker</Text>
-        <View style={styles.syncBadge}><Text style={styles.syncText}>Last Sync: {lastSync}</Text></View>
-      </View>
-
-      <Calendar 
-        onDayPress={handleDayPress} 
-        markedDates={{ ...events, [selectedDate]: { selected: true, selectedColor: '#FDFD96', marked: !!events[selectedDate] } }} 
-        theme={{ todayTextColor: '#FFB7B2', arrowColor: '#FFB7B2', selectedDayTextColor: '#333' }}
-      />
-
-      <Modal visible={modalVisible} animationType="fade" transparent={true}>
-        <View style={styles.modalOverlay}><View style={styles.modalContent}>
-          <Text style={styles.modalTitle}>{selectedDate}</Text>
-          <TextInput placeholder="Enter event details..." style={styles.input} onChangeText={setNote} value={note} />
-          <View style={styles.labelRow}>
-            {LABELS.map(l => (
-              <TouchableOpacity key={l} onPress={() => setNote(l)} style={styles.labelChip}><Text>{l}</Text></TouchableOpacity>
-            ))}
+    <SafeAreaView style={styles.safeArea}>
+      <StatusBar style="light" />
+      <View style={styles.container}>
+        <View style={styles.headerRow}>
+          <View>
+            <Text style={styles.title}>CoParentSync</Text>
+            <Text style={styles.subtitle}>{user.email}</Text>
           </View>
-          <View style={styles.colorRow}>
-            {COLORS.map(c => (
-              <TouchableOpacity key={c} onPress={() => setSelectedColor(c)} style={[styles.colorCircle, { backgroundColor: c, borderWidth: selectedColor === c ? 3 : 0, borderColor: '#5D5D5D' }]} />
-            ))}
-          </View>
-          <TouchableOpacity style={styles.saveBtn} onPress={saveEvent}><Text style={styles.saveText}>Save Shared Event</Text></TouchableOpacity>
-          {activeEventId && <Button title="Delete" color="red" onPress={deleteEvent} />}
-          <Button title="Cancel" onPress={() => setModalVisible(false)} color="#666" />
-        </View></View>
-      </Modal>
+          <TouchableOpacity onPress={handleSignOut} style={styles.signOutBtn}>
+            <Text style={styles.signOutText}>Sign Out</Text>
+          </TouchableOpacity>
+        </View>
 
-      <View style={styles.footer}>
-        <Button title="Sign Out" onPress={() => supabase.auth.signOut()} color="#ddd" />
+        {loading && !Object.keys(markedDates).length ? (
+          <View style={styles.loader}><ActivityIndicator size="large" color={COLORS.primary} /></View>
+        ) : (
+          <Calendar
+            theme={{
+              backgroundColor: COLORS.card,
+              calendarBackground: COLORS.card,
+              textSectionTitleColor: COLORS.textSecondary,
+              selectedDayBackgroundColor: COLORS.primary,
+              selectedDayTextColor: '#ffffff',
+              todayTextColor: COLORS.primary,
+              dayTextColor: COLORS.textPrimary,
+              monthTextColor: COLORS.textPrimary,
+              arrowColor: COLORS.primary,
+            }}
+            style={styles.calendar}
+            onDayPress={(day) => setSelected(day.dateString)}
+            markedDates={{
+              ...markedDates,
+              [selected]: { ...markedDates[selected], selected: true }
+            }}
+          />
+        )}
+
+        <Animated.View style={[styles.detailsBox, { opacity: fadeAnim, transform: [{ translateY: slideAnim }] }]}>
+          <View style={styles.statusCard}>
+            {markedDates[selected] ? (
+              <View>
+                <Text style={styles.statusText}>✅ Overnight Confirmed</Text>
+                {markedDates[selected].notes && <Text style={styles.noteDisplay}>"{markedDates[selected].notes}"</Text>}
+                <TouchableOpacity style={styles.deleteBtn} onPress={() => confirmDelete(selected)}>
+                  <Text style={styles.deleteText}>Remove Event</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <View style={styles.emptyContent}>
+                <Text style={styles.emptyText}>{selected ? `No plans for ${selected}` : 'Select a date'}</Text>
+                {selected && (
+                  <TouchableOpacity style={styles.addBtn} onPress={() => setModalVisible(true)}>
+                    <Text style={styles.btnText}>+ Add Overnight</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
+          </View>
+        </Animated.View>
+
+        <Modal visible={modalVisible} animationType="fade" transparent={true}>
+          <View style={styles.modalOverlay}>
+            <View style={styles.modalContent}>
+              <Text style={styles.modalTitle}>Add Note: {selected}</Text>
+              <TextInput 
+                style={styles.input}
+                placeholder="Ex: Pickup at Park"
+                placeholderTextColor="#666"
+                value={note}
+                onChangeText={setNote}
+                multiline
+              />
+              <View style={styles.modalButtons}>
+                <TouchableOpacity style={styles.cancelBtn} onPress={() => setModalVisible(false)}>
+                  <Text style={styles.cancelText}>Cancel</Text>
+                </TouchableOpacity>
+                <Animated.View style={{ flex: 1, transform: [{ scale: buttonScale }] }}>
+                  <TouchableOpacity style={styles.saveBtn} onPress={handleAddEvent} disabled={saving}>
+                    {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.btnText}>Save to Cloud</Text>}
+                  </TouchableOpacity>
+                </Animated.View>
+              </View>
+            </View>
+          </View>
+        </Modal>
       </View>
-    </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#fff', paddingTop: 60 },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  header: { alignItems: 'center', marginBottom: 20 },
-  greetingText: { fontSize: 14, color: '#AAA' },
-  headerText: { fontSize: 32, fontWeight: '700', color: '#5D5D5D' },
-  syncBadge: { backgroundColor: '#f0f0f0', paddingHorizontal: 10, borderRadius: 10, marginTop: 5 },
-  syncText: { fontSize: 11, color: '#999' },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.3)', justifyContent: 'center', padding: 25 },
-  modalContent: { backgroundColor: 'white', padding: 30, borderRadius: 30 },
-  modalTitle: { fontSize: 22, fontWeight: 'bold', marginBottom: 20, textAlign: 'center' },
-  input: { borderWidth: 1, borderColor: '#eee', borderRadius: 15, padding: 15, marginBottom: 20 },
-  labelRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 25, justifyContent: 'center' },
-  labelChip: { backgroundColor: '#f9f9f9', padding: 10, borderRadius: 20, borderWidth: 1, borderColor: '#eee' },
-  colorRow: { flexDirection: 'row', justifyContent: 'space-around', marginBottom: 30 },
-  colorCircle: { width: 50, height: 50, borderRadius: 25 },
-  saveBtn: { backgroundColor: '#B2E2F2', padding: 18, borderRadius: 18, alignItems: 'center', marginBottom: 15 },
-  saveText: { fontWeight: 'bold' },
-  footer: { padding: 40, gap: 10 }
+  safeArea: { flex: 1, backgroundColor: COLORS.background },
+  container: { flex: 1, padding: 20 },
+  loginContainer: { flex: 1, justifyContent: 'center', padding: 30 },
+  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 },
+  title: { fontSize: 28, fontWeight: '800', color: COLORS.textPrimary },
+  subtitle: { fontSize: 14, color: COLORS.textSecondary },
+  signOutBtn: { padding: 8, backgroundColor: '#333', borderRadius: 8 },
+  signOutText: { color: COLORS.danger, fontSize: 12, fontWeight: 'bold' },
+  calendar: { borderRadius: 16, overflow: 'hidden' },
+  loader: { height: 300, justifyContent: 'center' },
+  detailsBox: { marginTop: 20, flex: 1 },
+  statusCard: { backgroundColor: COLORS.card, padding: 20, borderRadius: 12, borderLeftWidth: 4, borderLeftColor: COLORS.primary },
+  statusText: { color: COLORS.textPrimary, fontWeight: '600', fontSize: 16 },
+  noteDisplay: { color: COLORS.textSecondary, fontStyle: 'italic', marginTop: 8 },
+  deleteBtn: { marginTop: 15 },
+  deleteText: { color: COLORS.danger, fontSize: 13, fontWeight: 'bold' },
+  emptyContent: { alignItems: 'center' },
+  emptyText: { color: COLORS.textSecondary, marginBottom: 12 },
+  addBtn: { backgroundColor: COLORS.primary, paddingVertical: 10, paddingHorizontal: 20, borderRadius: 8 },
+  btnText: { color: '#fff', fontWeight: 'bold' },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', padding: 20 },
+  modalContent: { backgroundColor: COLORS.card, borderRadius: 20, padding: 25 },
+  modalTitle: { fontSize: 18, color: '#fff', marginBottom: 15, fontWeight: 'bold' },
+  input: { backgroundColor: '#121212', color: '#fff', padding: 15, borderRadius: 10, marginBottom: 15, minHeight: 60 },
+  modalButtons: { flexDirection: 'row', gap: 10 },
+  cancelBtn: { padding: 15, flex: 1, alignItems: 'center' },
+  cancelText: { color: COLORS.textSecondary },
+  saveBtn: { backgroundColor: COLORS.accent, padding: 15, borderRadius: 10, alignItems: 'center' },
 });
